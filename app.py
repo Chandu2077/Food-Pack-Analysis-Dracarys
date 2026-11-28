@@ -30,7 +30,7 @@ if "movement_log" not in st.session_state:
 
 df = st.session_state.live_df
 
-# Helper to compute shelf-life metrics for new Stock-In batches
+# Helper to compute shelf-life metrics for Stock-In & Simulator
 def evaluate_batch(food_item, category, packaging_type, seal_integrity, storage_temp, ideal_temp, humidity, nominal_days):
     pkg_factors = {"Standard Plastic": 1.00, "Vacuum Sealed": 0.80, "MAP (Modified Atmosphere)": 0.70}
     temp_pen = (storage_temp - ideal_temp) * 0.25 if storage_temp > ideal_temp else 0.0
@@ -152,10 +152,11 @@ kpi4.metric("At-Risk Stock Flagged Early", f"{waste_prevented_pct}%")
 
 st.divider()
 
-# Navigation Tabs
-tab1, tab2, tab3 = st.tabs([
+# Navigation Tabs (Original Tab 2 kept intact + Daily Stock In/Out added beside it)
+tab1, tab2, tab3, tab4 = st.tabs([
     "📊 Executive Analytics",
-    "🚨 Alerts & Daily Stock In/Out",
+    "🚨 Spoilage Alerts & Live API",
+    "📦 Daily Stock In/Out",
     "🧪 Interactive Shelf-Life Simulator",
 ])
 
@@ -223,9 +224,50 @@ with tab1:
     fig_scatter.add_vline(x=0, line_dash="dash", line_color="#6b7280", annotation_text="Ideal Temp Threshold")
     st.plotly_chart(fig_scatter, use_container_width=True)
 
-# --- TAB 2: ALERTS & DAILY STOCK IN / OUT ---
+# --- TAB 2: SPOILAGE ALERTS & LIVE API ---
 with tab2:
+    st.subheader("🚨 Actionable Spoilage Alerts & Dynamic Markdown Queue")
+    alerts_df = filtered_df[filtered_df["spoilage_risk"].isin(["Critical", "Moderate"])].sort_values(
+        by="actual_remaining_days"
+    )
+
+    display_cols = [
+        "batch_id",
+        "food_item",
+        "category",
+        "packaging_type",
+        "seal_integrity",
+        "storage_temp_c",
+        "ideal_max_temp_c",
+        "spoilage_speed_multiplier",
+        "actual_remaining_days",
+        "spoilage_risk",
+        "recommended_action",
+    ]
+    st.dataframe(alerts_df[display_cols], use_container_width=True, hide_index=True)
+
+    csv_export = alerts_df[display_cols].to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="⬇️ Export Priority Action List (CSV)",
+        data=csv_export,
+        file_name="priority_spoilage_alerts.csv",
+        mime="text/csv",
+    )
+
+    st.divider()
+    with st.expander("🔌 View Live JSON API Response Payload (GET /api/v1/alerts)", expanded=True):
+        critical_payload = alerts_df[alerts_df["spoilage_risk"] == "Critical"].head(5).to_dict(orient="records")
+        st.json({
+            "status": "200 OK",
+            "endpoint": "/api/v1/alerts",
+            "total_critical": critical_count,
+            "critical_sample": critical_payload,
+        })
+
+# --- TAB 3: DAILY STOCK IN / OUT ---
+with tab3:
     st.subheader("📋 Store Manager Daily Stock Operations (Stock-In & Stock-Out)")
+    st.caption("Log new warehouse deliveries or mark cleared/sold batches out of active inventory in real time.")
     op_col1, op_col2 = st.columns(2)
 
     with op_col1:
@@ -311,3 +353,60 @@ with tab2:
                         "Status / Reason": out_reason,
                     })
                     st.rerun()
+
+    st.divider()
+    if st.session_state.movement_log:
+        st.markdown("##### 🕒 Today's Stock-In / Stock-Out Audit Log")
+        st.dataframe(pd.DataFrame(st.session_state.movement_log), use_container_width=True, hide_index=True)
+    else:
+        st.info("No stock movements logged in this session yet. Use the forms above to record arrivals or dispatches.")
+
+# --- TAB 4: INTERACTIVE SIMULATOR ---
+with tab4:
+    st.subheader("🧪 Interactive 'What-If' Shelf-Life & Decay Simulator")
+    st.caption("Adjust transit conditions below to test how temperature spikes, seal damage, and packaging tiers impact shelf life.")
+
+    sim_c1, sim_c2, sim_c3 = st.columns(3)
+    with sim_c1:
+        sim_base_days = st.slider("Nominal Days Remaining (Printed - Transit)", 1, 20, 7)
+        sim_ideal_temp = st.number_input("Ideal Max Storage Temp (°C)", value=4.0, step=0.5)
+    with sim_c2:
+        sim_storage_temp = st.slider("Simulated Storage Temp (°C)", 0.0, 18.0, 7.5, step=0.5)
+        sim_humidity = st.slider("Humidity (%)", 40, 100, 88)
+    with sim_c3:
+        sim_pkg = st.selectbox("Packaging Technology", ["Standard Plastic", "Vacuum Sealed", "MAP (Modified Atmosphere)"])
+        sim_seal = st.selectbox("Seal Integrity", ["Intact", "Damaged"])
+
+    sim_multiplier, sim_actual_days, _, sim_action = evaluate_batch(
+        "Simulated Batch", "Dairy", sim_pkg, sim_seal, sim_storage_temp, sim_ideal_temp, sim_humidity, sim_base_days
+    )
+    spoilage_prob = min(
+        99.5,
+        round(
+            float(
+                np.clip(
+                    (1.0 - (sim_actual_days / max(1.0, sim_base_days))) * 100
+                    + (25 if sim_seal == "Damaged" else 0),
+                    5.0,
+                    99.5,
+                )
+            ),
+            1,
+        ),
+    )
+
+    res1, res2, res3, res4 = st.columns(4)
+    res1.metric("Spoilage Speed Multiplier", f"{sim_multiplier}x")
+    res2.metric(
+        "True Remaining Shelf Life",
+        f"{sim_actual_days} Days",
+        delta=f"{round(sim_actual_days - sim_base_days, 1)} Days vs Printed",
+    )
+    res3.metric("Spoilage Risk Probability", f"{spoilage_prob}%")
+
+    if sim_actual_days <= 2.0 or sim_seal == "Damaged":
+        res4.error(f"CRITICAL: {sim_action}")
+    elif sim_actual_days <= 4.0:
+        res4.warning(f"MODERATE: {sim_action}")
+    else:
+        res4.success(f"SAFE: {sim_action}")

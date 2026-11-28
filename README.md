@@ -1,6 +1,6 @@
 # 📦 Smart Food Packaging & Shelf-Life Analytics System
 
-**Team:** `dracarys.exe` | **Track:** Data Analytics | **Event:** Codegnan 12-Hour Hackathon
+**Team:** `dracarys.exe` | **Members:** 1.Chandu 2.Suraj 3.Johnson | **Track:** Data Analytics | **Event:** Codegnan 12-Hour Hackathon
 
 ## 🚀 Project Summary
 **Smart Food Packaging & Shelf-Life Analytics System** replaces static expiration dates with real-time supply chain telemetry to prevent retail food waste. Built with Python, Streamlit, Plotly, and NumPy, our platform ingests simulated IoT batch records tracking temperature, humidity, CO₂, seal integrity, and packaging tiers (MAP, Vacuum Sealed, Standard Plastic). A penalty-based decay model calculates each batch's **Spoilage Speed Multiplier** and **True Remaining Shelf Life**, triggering automated 20%–50% dynamic discount alerts and local rerouting recommendations before perishable inventory expires.

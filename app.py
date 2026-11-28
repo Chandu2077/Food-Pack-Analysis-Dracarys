@@ -49,12 +49,61 @@ filtered_df = df[
     & (df["spoilage_risk"].isin(selected_risk))
 ]
 
+# --- NON-CLUMSY STORE MANAGER NOTIFICATION ---
+if "alerts_acknowledged" not in st.session_state:
+    st.session_state.alerts_acknowledged = False
+
+critical_df = filtered_df[filtered_df["spoilage_risk"] == "Critical"].sort_values(
+    by="actual_remaining_days"
+)
+
+if len(critical_df) > 0 and not st.session_state.alerts_acknowledged:
+    # 1. Subtle corner toast (auto-fades without blocking charts)
+    if "toast_shown" not in st.session_state:
+        st.toast(
+            f"🚨 Store Manager Alert: {len(critical_df)} critical batches require immediate markdown!",
+            icon="📦",
+        )
+        st.session_state.toast_shown = True
+
+    # 2. On-demand modal popup for urgent triage
+    @st.dialog("🚨 Urgent Store Manager Action Required")
+    def manager_triage_modal():
+        st.write(
+            f"**{len(critical_df)} batches** have breached cold-chain thresholds and require immediate clearance pricing:"
+        )
+        st.dataframe(
+            critical_df[
+                ["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"]
+            ].head(6),
+            use_container_width=True,
+            hide_index=True,
+        )
+        col_m1, col_m2 = st.columns(2)
+        if col_m1.button("✅ Approve Markdowns & Dismiss", type="primary", use_container_width=True):
+            st.session_state.alerts_acknowledged = True
+            st.rerun()
+        if col_m2.button("Remind Me Later", use_container_width=True):
+            st.rerun()
+
+    alert_col1, alert_col2 = st.columns([4, 1])
+    alert_col1.error(
+        f"**Store Manager Notice:** {len(critical_df)} critical batches detected "
+        f"(fastest expiring: **{critical_df.iloc[0]['food_item']}** in **{critical_df.iloc[0]['actual_remaining_days']} days**)."
+    )
+    if alert_col2.button("Review & Approve", use_container_width=True):
+        manager_triage_modal()
+
 # Top KPI Cards
 total_batches = len(filtered_df)
 critical_count = len(filtered_df[filtered_df["spoilage_risk"] == "Critical"])
 moderate_count = len(filtered_df[filtered_df["spoilage_risk"] == "Moderate"])
 avg_remaining = filtered_df["actual_remaining_days"].mean() if total_batches > 0 else 0
-waste_prevented_pct = round(((critical_count + moderate_count) / total_batches) * 100, 1) if total_batches > 0 else 0
+waste_prevented_pct = (
+    round(((critical_count + moderate_count) / total_batches) * 100, 1)
+    if total_batches > 0
+    else 0
+)
 
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 kpi1.metric("Total Batches Tracked", f"{total_batches}")
@@ -68,7 +117,7 @@ st.divider()
 tab1, tab2, tab3 = st.tabs([
     "📊 Executive Analytics",
     "🚨 Spoilage Alerts & Live API",
-    "🧪 Interactive Shelf-Life Simulator"
+    "🧪 Interactive Shelf-Life Simulator",
 ])
 
 # --- TAB 1: EXECUTIVE ANALYTICS ---
@@ -168,7 +217,12 @@ with tab2:
     st.divider()
     with st.expander("🔌 View Live JSON API Response Payload (GET /api/v1/alerts)", expanded=True):
         critical_payload = [row for row in raw_json if row["spoilage_risk"] == "Critical"][:5]
-        st.json({"status": "200 OK", "endpoint": "/api/v1/alerts", "total_critical": critical_count, "critical_sample": critical_payload})
+        st.json({
+            "status": "200 OK",
+            "endpoint": "/api/v1/alerts",
+            "total_critical": critical_count,
+            "critical_sample": critical_payload,
+        })
 
 # --- TAB 3: INTERACTIVE SIMULATOR ---
 with tab3:
@@ -186,7 +240,6 @@ with tab3:
         sim_pkg = st.selectbox("Packaging Technology", ["Standard Plastic", "Vacuum Sealed", "MAP (Modified Atmosphere)"])
         sim_seal = st.selectbox("Seal Integrity", ["Intact", "Damaged"])
 
-    # Deterministic Formula Calculation
     pkg_factors = {"Standard Plastic": 1.00, "Vacuum Sealed": 0.80, "MAP (Modified Atmosphere)": 0.70}
     temp_pen = (sim_storage_temp - sim_ideal_temp) * 0.25 if sim_storage_temp > sim_ideal_temp else 0.0
     hum_pen = 0.20 if sim_humidity > 90 else (0.15 if sim_humidity < 60 else 0.0)
@@ -194,11 +247,28 @@ with tab3:
 
     sim_multiplier = round(1.0 + ((temp_pen + hum_pen + seal_pen) * pkg_factors[sim_pkg]), 2)
     sim_actual_days = round(max(0.2, sim_base_days / sim_multiplier), 1)
-    spoilage_prob = min(99.5, round(float(np.clip((1.0 - (sim_actual_days / max(1.0, sim_base_days))) * 100 + (25 if sim_seal == "Damaged" else 0), 5.0, 99.5)), 1))
+    spoilage_prob = min(
+        99.5,
+        round(
+            float(
+                np.clip(
+                    (1.0 - (sim_actual_days / max(1.0, sim_base_days))) * 100
+                    + (25 if sim_seal == "Damaged" else 0),
+                    5.0,
+                    99.5,
+                )
+            ),
+            1,
+        ),
+    )
 
     res1, res2, res3, res4 = st.columns(4)
     res1.metric("Spoilage Speed Multiplier", f"{sim_multiplier}x")
-    res2.metric("True Remaining Shelf Life", f"{sim_actual_days} Days", delta=f"{round(sim_actual_days - sim_base_days, 1)} Days vs Printed")
+    res2.metric(
+        "True Remaining Shelf Life",
+        f"{sim_actual_days} Days",
+        delta=f"{round(sim_actual_days - sim_base_days, 1)} Days vs Printed",
+    )
     res3.metric("Spoilage Risk Probability", f"{spoilage_prob}%")
 
     if sim_actual_days < 1.0 or sim_seal == "Damaged":

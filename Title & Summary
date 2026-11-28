@@ -1,0 +1,9 @@
+Project Title:
+Smart Food Packaging & Shelf-Life Analytics System
+
+Short Summary (76 words):
+Printed expiry dates on food packages do not show if food got too warm or damaged during delivery,
+which leads to a lot of wasted food. We built a simple web dashboard using Python and Streamlit that
+checks storage temperature, humidity, package seals, and packaging types across 450 food batches.
+It calculates the true remaining shelf life and sends quick discount alerts to store managers so food
+gets sold or donated before it spoils.

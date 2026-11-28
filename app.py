@@ -1,4 +1,4 @@
-import json
+ import json
 import os
 from datetime import datetime
 import numpy as np
@@ -15,6 +15,13 @@ st.set_page_config(
 DATA_FILE = "api_data.json"
 BACKUP_FILE = "api_data_backup.json"
 LOG_FILE = "movement_log.json"
+MANAGER_PIN = "2077"
+
+# Initialize session auth state
+if "is_manager" not in st.session_state:
+    st.session_state.is_manager = False
+if "alerts_acknowledged" not in st.session_state:
+    st.session_state.alerts_acknowledged = False
 
 # Create a one-time clean backup of the original 450 rows for the Reset button
 def init_storage():
@@ -77,9 +84,28 @@ def evaluate_batch(food_item, category, packaging_type, seal_integrity, storage_
 
 # Header
 st.title("📦 Smart Food Packaging & Shelf-Life Analytics System")
-st.caption("Team dracarys.exe • Real-Time IoT Telemetry, Decay Modeling & Persistent Inventory Operations")
+st.caption("Team dracarys.exe • Real-Time IoT Telemetry, Decay Modeling & Role-Protected Inventory Operations")
 
-# Sidebar Filters
+# --- SIDEBAR: STORE MANAGER AUTH & FILTERS ---
+st.sidebar.header("🔐 Store Manager Access")
+if not st.session_state.is_manager:
+    st.sidebar.info("Role: **Public Viewer (Read-Only)**")
+    with st.sidebar.form("manager_login_form"):
+        entered_pin = st.text_input("Enter Store Manager PIN", type="password", placeholder="Demo PIN: 2077")
+        if st.form_submit_button("🔓 Unlock Manager Controls", use_container_width=True):
+            if entered_pin == MANAGER_PIN:
+                st.session_state.is_manager = True
+                st.toast("✅ Store Manager access granted!", icon="🔓")
+                st.rerun()
+            else:
+                st.error("Invalid PIN. Access denied.")
+else:
+    st.sidebar.success("Role: **Store Manager (Authenticated)**")
+    if st.sidebar.button("🔒 Lock / Logout Manager", use_container_width=True):
+        st.session_state.is_manager = False
+        st.rerun()
+
+st.sidebar.divider()
 st.sidebar.header("🔍 Filter Inventory")
 selected_category = st.sidebar.multiselect(
     "Food Category",
@@ -97,16 +123,18 @@ selected_risk = st.sidebar.multiselect(
     default=["Critical", "Moderate", "Safe"],
 )
 
-st.sidebar.divider()
-if st.sidebar.button("🔄 Reset Demo Inventory (450 Batches)", use_container_width=True):
-    if os.path.exists(BACKUP_FILE):
-        with open(BACKUP_FILE, "r", encoding="utf-8") as f:
-            orig_data = json.load(f)
-        with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(orig_data, f, indent=2)
-    save_movement_log([])
-    st.session_state.alerts_acknowledged = False
-    st.rerun()
+# Manager-only Reset Button
+if st.session_state.is_manager:
+    st.sidebar.divider()
+    if st.sidebar.button("🔄 Reset Demo Inventory (450 Batches)", use_container_width=True):
+        if os.path.exists(BACKUP_FILE):
+            with open(BACKUP_FILE, "r", encoding="utf-8") as f:
+                orig_data = json.load(f)
+            with open(DATA_FILE, "w", encoding="utf-8") as f:
+                json.dump(orig_data, f, indent=2)
+        save_movement_log([])
+        st.session_state.alerts_acknowledged = False
+        st.rerun()
 
 filtered_df = df[
     (df["category"].isin(selected_category))
@@ -114,48 +142,51 @@ filtered_df = df[
     & (df["spoilage_risk"].isin(selected_risk))
 ]
 
-# --- NON-CLUMSY STORE MANAGER NOTIFICATION ---
-if "alerts_acknowledged" not in st.session_state:
-    st.session_state.alerts_acknowledged = False
-
+# --- STORE MANAGER NOTIFICATION (ACTIONABLE ONLY WHEN AUTHENTICATED) ---
 critical_df = filtered_df[filtered_df["spoilage_risk"] == "Critical"].sort_values(
     by="actual_remaining_days"
 )
 
 if len(critical_df) > 0 and not st.session_state.alerts_acknowledged:
-    if "toast_shown" not in st.session_state:
-        st.toast(
-            f"🚨 Store Manager Alert: {len(critical_df)} critical batches require immediate markdown!",
-            icon="📦",
-        )
-        st.session_state.toast_shown = True
+    if st.session_state.is_manager:
+        if "toast_shown" not in st.session_state:
+            st.toast(
+                f"🚨 Store Manager Alert: {len(critical_df)} critical batches require immediate markdown!",
+                icon="📦",
+            )
+            st.session_state.toast_shown = True
 
-    @st.dialog("🚨 Urgent Store Manager Action Required")
-    def manager_triage_modal():
-        st.write(
-            f"**{len(critical_df)} batches** have breached cold-chain thresholds and require immediate clearance pricing:"
-        )
-        st.dataframe(
-            critical_df[
-                ["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"]
-            ].head(6),
-            use_container_width=True,
-            hide_index=True,
-        )
-        col_m1, col_m2 = st.columns(2)
-        if col_m1.button("✅ Approve Markdowns & Dismiss", type="primary", use_container_width=True):
-            st.session_state.alerts_acknowledged = True
-            st.rerun()
-        if col_m2.button("Remind Me Later", use_container_width=True):
-            st.rerun()
+        @st.dialog("🚨 Urgent Store Manager Action Required")
+        def manager_triage_modal():
+            st.write(
+                f"**{len(critical_df)} batches** have breached cold-chain thresholds and require immediate clearance pricing:"
+            )
+            st.dataframe(
+                critical_df[
+                    ["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"]
+                ].head(6),
+                use_container_width=True,
+                hide_index=True,
+            )
+            col_m1, col_m2 = st.columns(2)
+            if col_m1.button("✅ Approve Markdowns & Dismiss", type="primary", use_container_width=True):
+                st.session_state.alerts_acknowledged = True
+                st.rerun()
+            if col_m2.button("Remind Me Later", use_container_width=True):
+                st.rerun()
 
-    alert_col1, alert_col2 = st.columns([4, 1])
-    alert_col1.error(
-        f"**Store Manager Notice:** {len(critical_df)} critical batches detected "
-        f"(fastest expiring: **{critical_df.iloc[0]['food_item']}** in **{critical_df.iloc[0]['actual_remaining_days']} days**)."
-    )
-    if alert_col2.button("Review & Approve", use_container_width=True):
-        manager_triage_modal()
+        alert_col1, alert_col2 = st.columns([4, 1])
+        alert_col1.error(
+            f"**Store Manager Notice:** {len(critical_df)} critical batches detected "
+            f"(fastest expiring: **{critical_df.iloc[0]['food_item']}** in **{critical_df.iloc[0]['actual_remaining_days']} days**)."
+        )
+        if alert_col2.button("Review & Approve", use_container_width=True):
+            manager_triage_modal()
+    else:
+        st.warning(
+            f"**System Alert:** {len(critical_df)} batches are in Critical spoilage risk. "
+            "*(Log in as Store Manager in the sidebar to approve markdowns or update stock.)*"
+        )
 
 # Top KPI Cards
 total_batches = len(filtered_df)
@@ -288,101 +319,108 @@ with tab2:
             "critical_sample": critical_payload,
         })
 
-# --- TAB 3: DAILY STOCK IN / OUT ---
+# --- TAB 3: DAILY STOCK IN / OUT (RESTRICTED TO STORE MANAGER) ---
 with tab3:
-    st.subheader("📋 Store Manager Daily Stock Operations (Persistent Storage)")
-    st.caption("New arrivals and dispatches are saved directly to api_data.json and persist across page refreshes.")
-    op_col1, op_col2 = st.columns(2)
+    st.subheader("📋 Store Manager Daily Stock Operations (Restricted Access)")
 
-    with op_col1:
-        with st.form("stock_in_form", clear_on_submit=True):
-            st.markdown("#### 📥 Log Daily Stock-In (New Arrival)")
-            in_item = st.text_input("Food Item Name", placeholder="e.g., Fresh Greek Yogurt")
-            c_in1, c_in2 = st.columns(2)
-            in_cat = c_in1.selectbox("Category", sorted(df["category"].unique()))
-            in_pkg = c_in2.selectbox("Packaging", ["MAP (Modified Atmosphere)", "Vacuum Sealed", "Standard Plastic"])
-            c_in3, c_in4, c_in5 = st.columns(3)
-            in_temp = c_in3.number_input("Storage Temp (°C)", value=4.0, step=0.5)
-            in_ideal = c_in4.number_input("Ideal Max (°C)", value=4.0, step=0.5)
-            in_days = c_in5.number_input("Printed Days", min_value=1, max_value=30, value=7)
-            in_seal = st.selectbox("Receiving Seal Check", ["Intact", "Damaged"])
+    if not st.session_state.is_manager:
+        st.error("🔒 **Restricted Access:** Only an authorized Store Manager can log Stock-In arrivals or Stock-Out dispatches.")
+        st.info("👈 Open the left sidebar under **Store Manager Access** and enter PIN **`2077`** to unlock inventory controls.")
+    else:
+        st.caption("Authenticated as Store Manager • Changes save directly to api_data.json and persist across refreshes.")
+        op_col1, op_col2 = st.columns(2)
 
-            if st.form_submit_button("➕ Save Batch to Dataset", type="primary", use_container_width=True):
-                if in_item.strip():
-                    new_id = f"BATCH-{1000 + len(df) + len(movement_log) + 1}"
-                    mult, rem_days, risk, action = evaluate_batch(
-                        in_item, in_cat, in_pkg, in_seal, in_temp, in_ideal, 80, in_days
-                    )
-                    new_row = {
-                        "batch_id": new_id,
-                        "food_item": in_item.strip(),
-                        "category": in_cat,
-                        "packaging_type": in_pkg,
-                        "seal_integrity": in_seal,
-                        "storage_temp_c": in_temp,
-                        "ideal_max_temp_c": in_ideal,
-                        "humidity_percent": 80,
-                        "co2_level_percent": 6.5,
-                        "days_in_transit": 1,
-                        "spoilage_speed_multiplier": mult,
-                        "actual_remaining_days": rem_days,
-                        "spoilage_risk": risk,
-                        "recommended_action": action,
-                    }
-                    updated_df = pd.concat([pd.DataFrame([new_row]), df], ignore_index=True)
-                    save_live_df(updated_df)
-                    movement_log.insert(0, {
-                        "Time": datetime.now().strftime("%H:%M:%S"),
-                        "Type": "📥 STOCK-IN",
-                        "Batch ID": new_id,
-                        "Item": in_item.strip(),
-                        "Status / Reason": f"Saved ({risk} Risk • {rem_days}d left)",
-                    })
-                    save_movement_log(movement_log)
-                    st.rerun()
+        with op_col1:
+            with st.form("stock_in_form", clear_on_submit=True):
+                st.markdown("#### 📥 Log Daily Stock-In (New Arrival)")
+                in_item = st.text_input("Food Item Name", placeholder="e.g., Fresh Greek Yogurt")
+                c_in1, c_in2 = st.columns(2)
+                in_cat = c_in1.selectbox("Category", sorted(df["category"].unique()))
+                in_pkg = c_in2.selectbox("Packaging", ["MAP (Modified Atmosphere)", "Vacuum Sealed", "Standard Plastic"])
+                c_in3, c_in4, c_in5 = st.columns(3)
+                in_temp = c_in3.number_input("Storage Temp (°C)", value=4.0, step=0.5)
+                in_ideal = c_in4.number_input("Ideal Max (°C)", value=4.0, step=0.5)
+                in_days = c_in5.number_input("Printed Days", min_value=1, max_value=30, value=7)
+                in_seal = st.selectbox("Receiving Seal Check", ["Intact", "Damaged"])
 
-    with op_col2:
-        with st.form("stock_out_form"):
-            st.markdown("#### 📤 Log Daily Stock-Out (Sold / Cleared / Donated)")
-            batch_options = [
-                f"{row['batch_id']} — {row['food_item']} ({row['spoilage_risk']}, {row['actual_remaining_days']}d)"
-                for _, row in df.iterrows()
-            ]
-            selected_batch_label = st.selectbox("Select Active Batch to Dispatch", options=batch_options)
-            out_reason = st.selectbox(
-                "Dispatch Reason",
-                [
-                    "Sold at Regular Retail Price",
-                    "Cleared via Dynamic Discount",
-                    "Rerouted to High-Demand Store",
-                    "Donated to Local Food Bank",
-                    "Spoiled / Discarded",
-                ],
-            )
-            st.write("")
-            st.write("")
-            if st.form_submit_button("✅ Confirm Stock-Out & Save Dataset", use_container_width=True):
-                if selected_batch_label:
-                    target_id = selected_batch_label.split(" — ")[0]
-                    target_row = df[df["batch_id"] == target_id].iloc[0]
-                    updated_df = df[df["batch_id"] != target_id].reset_index(drop=True)
-                    save_live_df(updated_df)
-                    movement_log.insert(0, {
-                        "Time": datetime.now().strftime("%H:%M:%S"),
-                        "Type": "📤 STOCK-OUT",
-                        "Batch ID": target_id,
-                        "Item": target_row["food_item"],
-                        "Status / Reason": out_reason,
-                    })
-                    save_movement_log(movement_log)
-                    st.rerun()
+                if st.form_submit_button("➕ Save Batch to Dataset", type="primary", use_container_width=True):
+                    if in_item.strip():
+                        new_id = f"BATCH-{1000 + len(df) + len(movement_log) + 1}"
+                        mult, rem_days, risk, action = evaluate_batch(
+                            in_item, in_cat, in_pkg, in_seal, in_temp, in_ideal, 80, in_days
+                        )
+                        new_row = {
+                            "batch_id": new_id,
+                            "food_item": in_item.strip(),
+                            "category": in_cat,
+                            "packaging_type": in_pkg,
+                            "seal_integrity": in_seal,
+                            "storage_temp_c": in_temp,
+                            "ideal_max_temp_c": in_ideal,
+                            "humidity_percent": 80,
+                            "co2_level_percent": 6.5,
+                            "days_in_transit": 1,
+                            "spoilage_speed_multiplier": mult,
+                            "actual_remaining_days": rem_days,
+                            "spoilage_risk": risk,
+                            "recommended_action": action,
+                        }
+                        updated_df = pd.concat([pd.DataFrame([new_row]), df], ignore_index=True)
+                        save_live_df(updated_df)
+                        movement_log.insert(0, {
+                            "Time": datetime.now().strftime("%H:%M:%S"),
+                            "Authorized By": "Store Manager",
+                            "Type": "📥 STOCK-IN",
+                            "Batch ID": new_id,
+                            "Item": in_item.strip(),
+                            "Status / Reason": f"Saved ({risk} Risk • {rem_days}d left)",
+                        })
+                        save_movement_log(movement_log)
+                        st.rerun()
+
+        with op_col2:
+            with st.form("stock_out_form"):
+                st.markdown("#### 📤 Log Daily Stock-Out (Sold / Cleared / Donated)")
+                batch_options = [
+                    f"{row['batch_id']} — {row['food_item']} ({row['spoilage_risk']}, {row['actual_remaining_days']}d)"
+                    for _, row in df.iterrows()
+                ]
+                selected_batch_label = st.selectbox("Select Active Batch to Dispatch", options=batch_options)
+                out_reason = st.selectbox(
+                    "Dispatch Reason",
+                    [
+                        "Sold at Regular Retail Price",
+                        "Cleared via Dynamic Discount",
+                        "Rerouted to High-Demand Store",
+                        "Donated to Local Food Bank",
+                        "Spoiled / Discarded",
+                    ],
+                )
+                st.write("")
+                st.write("")
+                if st.form_submit_button("✅ Confirm Stock-Out & Save Dataset", use_container_width=True):
+                    if selected_batch_label:
+                        target_id = selected_batch_label.split(" — ")[0]
+                        target_row = df[df["batch_id"] == target_id].iloc[0]
+                        updated_df = df[df["batch_id"] != target_id].reset_index(drop=True)
+                        save_live_df(updated_df)
+                        movement_log.insert(0, {
+                            "Time": datetime.now().strftime("%H:%M:%S"),
+                            "Authorized By": "Store Manager",
+                            "Type": "📤 STOCK-OUT",
+                            "Batch ID": target_id,
+                            "Item": target_row["food_item"],
+                            "Status / Reason": out_reason,
+                        })
+                        save_movement_log(movement_log)
+                        st.rerun()
 
     st.divider()
     if movement_log:
-        st.markdown("##### 🕒 Persistent Stock-In / Stock-Out Audit Log")
+        st.markdown("##### 🕒 Store Manager Audit Log (Read-Only for Public Viewers)")
         st.dataframe(pd.DataFrame(movement_log), use_container_width=True, hide_index=True)
     else:
-        st.info("No stock movements logged yet. Use the forms above to record arrivals or dispatches.")
+        st.info("No stock movements logged yet.")
 
 # --- TAB 4: INTERACTIVE SIMULATOR ---
 with tab4:

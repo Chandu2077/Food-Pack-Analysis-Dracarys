@@ -90,7 +90,7 @@ st.caption("Team dracarys.exe • Real-Time IoT Telemetry, Decay Modeling & Role
 st.sidebar.header("🔐 Store Manager Access")
 if not st.session_state.is_manager:
     st.sidebar.info("Role: **Public Viewer (Read-Only)**")
-    with st.sidebar.form("manager_login_form"):
+    with st.sidebar.form("manager_login_form", enter_to_submit=False):
         entered_pin = st.text_input("Enter Store Manager PIN", type="password", placeholder="Demo PIN: 2077")
         if st.form_submit_button("🔓 Unlock Manager Controls", use_container_width=True):
             if entered_pin == MANAGER_PIN:

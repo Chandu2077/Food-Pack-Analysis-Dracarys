@@ -3,7 +3,6 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sklearn.ensemble import RandomForestClassifier
 
 st.set_page_config(
     page_title="Smart Food Packaging & Shelf-Life Analytics",
@@ -21,20 +20,6 @@ def load_data():
     return df, data
 
 df, raw_json = load_data()
-
-# Train lightweight ML classifier on telemetry features
-@st.cache_resource
-def train_risk_model(data_df):
-    features = pd.get_dummies(
-        data_df[["storage_temp_c", "ideal_max_temp_c", "humidity_percent", "co2_level_percent", "days_in_transit", "packaging_type", "seal_integrity"]],
-        drop_first=False,
-    )
-    target = data_df["spoilage_risk"]
-    model = RandomForestClassifier(n_estimators=80, random_state=42)
-    model.fit(features, target)
-    return model, list(features.columns)
-
-rf_model, model_columns = train_risk_model(df)
 
 # Header
 st.title("📦 Smart Food Packaging & Shelf-Life Analytics System")
@@ -83,7 +68,7 @@ st.divider()
 tab1, tab2, tab3 = st.tabs([
     "📊 Executive Analytics",
     "🚨 Spoilage Alerts & Live API",
-    "🤖 ML Risk Predictor & Simulator"
+    "🧪 Interactive Shelf-Life Simulator"
 ])
 
 # --- TAB 1: EXECUTIVE ANALYTICS ---
@@ -112,7 +97,8 @@ with tab1:
                 "MAP (Modified Atmosphere)": "#10b981",
             },
         )
-        fig_bar.update_yaxes(range=[0.8, max(1.4, pkg_perf["spoilage_speed_multiplier"].max() + 0.1)] if len(pkg_perf) > 0 else [0.8, 1.5])
+        y_max = max(1.4, float(pkg_perf["spoilage_speed_multiplier"].max()) + 0.1) if len(pkg_perf) > 0 else 1.5
+        fig_bar.update_yaxes(range=[0.8, y_max])
         fig_bar.update_layout(showlegend=False)
         st.plotly_chart(fig_bar, use_container_width=True)
 
@@ -184,10 +170,10 @@ with tab2:
         critical_payload = [row for row in raw_json if row["spoilage_risk"] == "Critical"][:5]
         st.json({"status": "200 OK", "endpoint": "/api/v1/alerts", "total_critical": critical_count, "critical_sample": critical_payload})
 
-# --- TAB 3: ML RISK PREDICTOR & SIMULATOR ---
+# --- TAB 3: INTERACTIVE SIMULATOR ---
 with tab3:
-    st.subheader("🧪 Interactive Shelf-Life & ML Risk Simulator")
-    st.caption("Adjust transit conditions below to compare our deterministic decay formula against a Random Forest ML classifier.")
+    st.subheader("🧪 Interactive 'What-If' Shelf-Life & Decay Simulator")
+    st.caption("Adjust transit conditions below to test how temperature spikes, seal damage, and packaging tiers impact shelf life.")
 
     sim_c1, sim_c2, sim_c3 = st.columns(3)
     with sim_c1:
@@ -208,26 +194,12 @@ with tab3:
 
     sim_multiplier = round(1.0 + ((temp_pen + hum_pen + seal_pen) * pkg_factors[sim_pkg]), 2)
     sim_actual_days = round(max(0.2, sim_base_days / sim_multiplier), 1)
-
-    # Random Forest ML Prediction
-    input_row = pd.DataFrame([{
-        "storage_temp_c": sim_storage_temp,
-        "ideal_max_temp_c": sim_ideal_temp,
-        "humidity_percent": sim_humidity,
-        "co2_level_percent": 11.5 if sim_storage_temp > sim_ideal_temp + 2 else 6.5,
-        "days_in_transit": max(1, 10 - sim_base_days),
-        "packaging_type": sim_pkg,
-        "seal_integrity": sim_seal,
-    }])
-    input_encoded = pd.get_dummies(input_row).reindex(columns=model_columns, fill_value=0)
-    ml_pred = rf_model.predict(input_encoded)[0]
-    ml_probs = rf_model.predict_proba(input_encoded)[0]
-    ml_confidence = round(float(np.max(ml_probs)) * 100, 1)
+    spoilage_prob = min(99.5, round(float(np.clip((1.0 - (sim_actual_days / max(1.0, sim_base_days))) * 100 + (25 if sim_seal == "Damaged" else 0), 5.0, 99.5)), 1))
 
     res1, res2, res3, res4 = st.columns(4)
     res1.metric("Spoilage Speed Multiplier", f"{sim_multiplier}x")
     res2.metric("True Remaining Shelf Life", f"{sim_actual_days} Days", delta=f"{round(sim_actual_days - sim_base_days, 1)} Days vs Printed")
-    res3.metric("Random Forest ML Risk", f"{ml_pred}", delta=f"{ml_confidence}% Confidence")
+    res3.metric("Spoilage Risk Probability", f"{spoilage_prob}%")
 
     if sim_actual_days < 1.0 or sim_seal == "Damaged":
         res4.error("CRITICAL: 50% Clearance Discount / Donate")

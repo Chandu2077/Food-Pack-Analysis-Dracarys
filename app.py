@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime
 import numpy as np
 import pandas as pd
@@ -11,24 +12,43 @@ st.set_page_config(
     layout="wide",
 )
 
-# Load base dataset
-@st.cache_data
-def load_base_data():
-    with open("api_data.json", "r", encoding="utf-8") as f:
-        data = json.load(f)
+DATA_FILE = "api_data.json"
+BACKUP_FILE = "api_data_backup.json"
+LOG_FILE = "movement_log.json"
+
+# Create a one-time clean backup of the original 450 rows for the Reset button
+def init_storage():
+    with open(DATA_FILE, "r", encoding="utf-8") as f:
+        current_data = json.load(f)
+    if not os.path.exists(BACKUP_FILE):
+        with open(BACKUP_FILE, "w", encoding="utf-8") as f:
+            json.dump(current_data, f, indent=2)
+    return current_data
+
+def load_live_df():
+    data = init_storage()
     df = pd.DataFrame(data)
     df["temp_excess_c"] = (df["storage_temp_c"] - df["ideal_max_temp_c"]).round(2)
     return df
 
-base_df = load_base_data()
+def save_live_df(df):
+    cols_to_save = [c for c in df.columns if c != "temp_excess_c"]
+    records = df[cols_to_save].to_dict(orient="records")
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
 
-# Initialize live mutable inventory & movement log in session_state
-if "live_df" not in st.session_state:
-    st.session_state.live_df = base_df.copy()
-if "movement_log" not in st.session_state:
-    st.session_state.movement_log = []
+def load_movement_log():
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return []
 
-df = st.session_state.live_df
+def save_movement_log(log_list):
+    with open(LOG_FILE, "w", encoding="utf-8") as f:
+        json.dump(log_list, f, indent=2)
+
+df = load_live_df()
+movement_log = load_movement_log()
 
 # Helper to compute shelf-life metrics for Stock-In & Simulator
 def evaluate_batch(food_item, category, packaging_type, seal_integrity, storage_temp, ideal_temp, humidity, nominal_days):
@@ -57,7 +77,7 @@ def evaluate_batch(food_item, category, packaging_type, seal_integrity, storage_
 
 # Header
 st.title("📦 Smart Food Packaging & Shelf-Life Analytics System")
-st.caption("Team dracarys.exe • Real-Time IoT Telemetry, Decay Modeling & Daily Inventory Operations")
+st.caption("Team dracarys.exe • Real-Time IoT Telemetry, Decay Modeling & Persistent Inventory Operations")
 
 # Sidebar Filters
 st.sidebar.header("🔍 Filter Inventory")
@@ -79,8 +99,12 @@ selected_risk = st.sidebar.multiselect(
 
 st.sidebar.divider()
 if st.sidebar.button("🔄 Reset Demo Inventory (450 Batches)", use_container_width=True):
-    st.session_state.live_df = base_df.copy()
-    st.session_state.movement_log = []
+    if os.path.exists(BACKUP_FILE):
+        with open(BACKUP_FILE, "r", encoding="utf-8") as f:
+            orig_data = json.load(f)
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump(orig_data, f, indent=2)
+    save_movement_log([])
     st.session_state.alerts_acknowledged = False
     st.rerun()
 
@@ -152,7 +176,7 @@ kpi4.metric("At-Risk Stock Flagged Early", f"{waste_prevented_pct}%")
 
 st.divider()
 
-# Navigation Tabs (Original Tab 2 kept intact + Daily Stock In/Out added beside it)
+# Navigation Tabs
 tab1, tab2, tab3, tab4 = st.tabs([
     "📊 Executive Analytics",
     "🚨 Spoilage Alerts & Live API",
@@ -266,8 +290,8 @@ with tab2:
 
 # --- TAB 3: DAILY STOCK IN / OUT ---
 with tab3:
-    st.subheader("📋 Store Manager Daily Stock Operations (Stock-In & Stock-Out)")
-    st.caption("Log new warehouse deliveries or mark cleared/sold batches out of active inventory in real time.")
+    st.subheader("📋 Store Manager Daily Stock Operations (Persistent Storage)")
+    st.caption("New arrivals and dispatches are saved directly to api_data.json and persist across page refreshes.")
     op_col1, op_col2 = st.columns(2)
 
     with op_col1:
@@ -275,7 +299,7 @@ with tab3:
             st.markdown("#### 📥 Log Daily Stock-In (New Arrival)")
             in_item = st.text_input("Food Item Name", placeholder="e.g., Fresh Greek Yogurt")
             c_in1, c_in2 = st.columns(2)
-            in_cat = c_in1.selectbox("Category", sorted(base_df["category"].unique()))
+            in_cat = c_in1.selectbox("Category", sorted(df["category"].unique()))
             in_pkg = c_in2.selectbox("Packaging", ["MAP (Modified Atmosphere)", "Vacuum Sealed", "Standard Plastic"])
             c_in3, c_in4, c_in5 = st.columns(3)
             in_temp = c_in3.number_input("Storage Temp (°C)", value=4.0, step=0.5)
@@ -283,9 +307,9 @@ with tab3:
             in_days = c_in5.number_input("Printed Days", min_value=1, max_value=30, value=7)
             in_seal = st.selectbox("Receiving Seal Check", ["Intact", "Damaged"])
 
-            if st.form_submit_button("➕ Add Batch to Inventory", type="primary", use_container_width=True):
+            if st.form_submit_button("➕ Save Batch to Dataset", type="primary", use_container_width=True):
                 if in_item.strip():
-                    new_id = f"BATCH-{1000 + len(st.session_state.live_df) + len(st.session_state.movement_log) + 1}"
+                    new_id = f"BATCH-{1000 + len(df) + len(movement_log) + 1}"
                     mult, rem_days, risk, action = evaluate_batch(
                         in_item, in_cat, in_pkg, in_seal, in_temp, in_ideal, 80, in_days
                     )
@@ -304,18 +328,17 @@ with tab3:
                         "actual_remaining_days": rem_days,
                         "spoilage_risk": risk,
                         "recommended_action": action,
-                        "temp_excess_c": round(in_temp - in_ideal, 2),
                     }
-                    st.session_state.live_df = pd.concat(
-                        [pd.DataFrame([new_row]), st.session_state.live_df], ignore_index=True
-                    )
-                    st.session_state.movement_log.insert(0, {
+                    updated_df = pd.concat([pd.DataFrame([new_row]), df], ignore_index=True)
+                    save_live_df(updated_df)
+                    movement_log.insert(0, {
                         "Time": datetime.now().strftime("%H:%M:%S"),
                         "Type": "📥 STOCK-IN",
                         "Batch ID": new_id,
                         "Item": in_item.strip(),
-                        "Status / Reason": f"Added ({risk} Risk • {rem_days}d left)",
+                        "Status / Reason": f"Saved ({risk} Risk • {rem_days}d left)",
                     })
+                    save_movement_log(movement_log)
                     st.rerun()
 
     with op_col2:
@@ -323,7 +346,7 @@ with tab3:
             st.markdown("#### 📤 Log Daily Stock-Out (Sold / Cleared / Donated)")
             batch_options = [
                 f"{row['batch_id']} — {row['food_item']} ({row['spoilage_risk']}, {row['actual_remaining_days']}d)"
-                for _, row in st.session_state.live_df.iterrows()
+                for _, row in df.iterrows()
             ]
             selected_batch_label = st.selectbox("Select Active Batch to Dispatch", options=batch_options)
             out_reason = st.selectbox(
@@ -338,28 +361,28 @@ with tab3:
             )
             st.write("")
             st.write("")
-            if st.form_submit_button("✅ Confirm Stock-Out & Update Inventory", use_container_width=True):
+            if st.form_submit_button("✅ Confirm Stock-Out & Save Dataset", use_container_width=True):
                 if selected_batch_label:
                     target_id = selected_batch_label.split(" — ")[0]
-                    target_row = st.session_state.live_df[st.session_state.live_df["batch_id"] == target_id].iloc[0]
-                    st.session_state.live_df = st.session_state.live_df[
-                        st.session_state.live_df["batch_id"] != target_id
-                    ].reset_index(drop=True)
-                    st.session_state.movement_log.insert(0, {
+                    target_row = df[df["batch_id"] == target_id].iloc[0]
+                    updated_df = df[df["batch_id"] != target_id].reset_index(drop=True)
+                    save_live_df(updated_df)
+                    movement_log.insert(0, {
                         "Time": datetime.now().strftime("%H:%M:%S"),
                         "Type": "📤 STOCK-OUT",
                         "Batch ID": target_id,
                         "Item": target_row["food_item"],
                         "Status / Reason": out_reason,
                     })
+                    save_movement_log(movement_log)
                     st.rerun()
 
     st.divider()
-    if st.session_state.movement_log:
-        st.markdown("##### 🕒 Today's Stock-In / Stock-Out Audit Log")
-        st.dataframe(pd.DataFrame(st.session_state.movement_log), use_container_width=True, hide_index=True)
+    if movement_log:
+        st.markdown("##### 🕒 Persistent Stock-In / Stock-Out Audit Log")
+        st.dataframe(pd.DataFrame(movement_log), use_container_width=True, hide_index=True)
     else:
-        st.info("No stock movements logged in this session yet. Use the forms above to record arrivals or dispatches.")
+        st.info("No stock movements logged yet. Use the forms above to record arrivals or dispatches.")
 
 # --- TAB 4: INTERACTIVE SIMULATOR ---
 with tab4:

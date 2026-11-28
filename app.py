@@ -17,11 +17,13 @@ BACKUP_FILE = "api_data_backup.json"
 LOG_FILE = "movement_log.json"
 MANAGER_PIN = "2077"
 
-# Initialize session auth state
+# Initialize session auth & alert states
 if "is_manager" not in st.session_state:
     st.session_state.is_manager = False
 if "alerts_acknowledged" not in st.session_state:
     st.session_state.alerts_acknowledged = False
+if "just_logged_in" not in st.session_state:
+    st.session_state.just_logged_in = False
 
 # Create a one-time clean backup of the original 450 rows for the Reset button
 def init_storage():
@@ -95,7 +97,7 @@ if not st.session_state.is_manager:
         if st.form_submit_button("🔓 Unlock Manager Controls", use_container_width=True):
             if entered_pin == MANAGER_PIN:
                 st.session_state.is_manager = True
-                st.toast("✅ Store Manager access granted!", icon="🔓")
+                st.session_state.just_logged_in = True
                 st.rerun()
             else:
                 st.error("Invalid PIN. Access denied.")
@@ -103,6 +105,7 @@ else:
     st.sidebar.success("Role: **Store Manager (Authenticated)**")
     if st.sidebar.button("🔒 Lock / Logout Manager", use_container_width=True):
         st.session_state.is_manager = False
+        st.session_state.just_logged_in = False
         st.rerun()
 
 st.sidebar.divider()
@@ -134,6 +137,7 @@ if st.session_state.is_manager:
                 json.dump(orig_data, f, indent=2)
         save_movement_log([])
         st.session_state.alerts_acknowledged = False
+        st.session_state.just_logged_in = True
         st.rerun()
 
 filtered_df = df[
@@ -142,51 +146,61 @@ filtered_df = df[
     & (df["spoilage_risk"].isin(selected_risk))
 ]
 
-# --- STORE MANAGER NOTIFICATION (ACTIONABLE ONLY WHEN AUTHENTICATED) ---
+# --- STORE MANAGER POPUP & APPROVAL (ONLY AFTER MANAGER LOGS IN) ---
 critical_df = filtered_df[filtered_df["spoilage_risk"] == "Critical"].sort_values(
     by="actual_remaining_days"
 )
 
-if len(critical_df) > 0 and not st.session_state.alerts_acknowledged:
-    if st.session_state.is_manager:
-        if "toast_shown" not in st.session_state:
-            st.toast(
-                f"🚨 Store Manager Alert: {len(critical_df)} critical batches require immediate markdown!",
-                icon="📦",
-            )
-            st.session_state.toast_shown = True
-
-        @st.dialog("🚨 Urgent Store Manager Action Required")
-        def manager_triage_modal():
-            st.write(
-                f"**{len(critical_df)} batches** have breached cold-chain thresholds and require immediate clearance pricing:"
-            )
-            st.dataframe(
-                critical_df[
-                    ["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"]
-                ].head(6),
-                use_container_width=True,
-                hide_index=True,
-            )
-            col_m1, col_m2 = st.columns(2)
-            if col_m1.button("✅ Approve Markdowns & Dismiss", type="primary", use_container_width=True):
-                st.session_state.alerts_acknowledged = True
-                st.rerun()
-            if col_m2.button("Remind Me Later", use_container_width=True):
-                st.rerun()
-
-        alert_col1, alert_col2 = st.columns([4, 1])
-        alert_col1.error(
-            f"**Store Manager Notice:** {len(critical_df)} critical batches detected "
-            f"(fastest expiring: **{critical_df.iloc[0]['food_item']}** in **{critical_df.iloc[0]['actual_remaining_days']} days**)."
+if st.session_state.is_manager and len(critical_df) > 0 and not st.session_state.alerts_acknowledged:
+    @st.dialog("🚨 Urgent Store Manager Action Required")
+    def manager_triage_modal():
+        st.write(
+            f"**{len(critical_df)} batches** have breached cold-chain thresholds. "
+            "Select the urgent batches below to approve immediate dynamic markdowns:"
         )
-        if alert_col2.button("Review & Approve", use_container_width=True):
-            manager_triage_modal()
-    else:
-        st.warning(
-            f"**System Alert:** {len(critical_df)} batches are in Critical spoilage risk. "
-            "*(Log in as Store Manager in the sidebar to approve markdowns or update stock.)*"
+        triage_view = critical_df[
+            ["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"]
+        ].head(8).copy()
+        triage_view.insert(0, "Approve", True)
+
+        edited_triage = st.data_editor(
+            triage_view,
+            use_container_width=True,
+            hide_index=True,
+            disabled=["batch_id", "food_item", "packaging_type", "actual_remaining_days", "recommended_action"],
         )
+
+        approved_count = int(edited_triage["Approve"].sum())
+        col_m1, col_m2 = st.columns(2)
+        if col_m1.button(f"✅ Approve Selected ({approved_count}) & Dismiss", type="primary", use_container_width=True):
+            st.session_state.alerts_acknowledged = True
+            movement_log.insert(0, {
+                "Time": datetime.now().strftime("%H:%M:%S"),
+                "Authorized By": "Store Manager",
+                "Type": "✅ MARKDOWN APPROVED",
+                "Batch ID": f"{approved_count} Batches",
+                "Item": "Critical Spoilage Queue",
+                "Status / Reason": f"Approved dynamic markdowns for {approved_count} urgent batches",
+            })
+            save_movement_log(movement_log)
+            st.rerun()
+        if col_m2.button("Review Later", use_container_width=True):
+            st.rerun()
+
+    # Auto-pop the modal immediately upon Store Manager login
+    if st.session_state.just_logged_in:
+        st.session_state.just_logged_in = False
+        st.toast(f"🚨 Store Manager Alert: {len(critical_df)} critical batches need approval!", icon="📦")
+        manager_triage_modal()
+
+    # Persistent sleek top banner so manager can reopen anytime before approval
+    alert_col1, alert_col2 = st.columns([4, 1])
+    alert_col1.error(
+        f"**Store Manager Notice:** {len(critical_df)} critical batches detected "
+        f"(fastest expiring: **{critical_df.iloc[0]['food_item']}** in **{critical_df.iloc[0]['actual_remaining_days']} days**)."
+    )
+    if alert_col2.button("Select & Approve", type="primary", use_container_width=True):
+        manager_triage_modal()
 
 # Top KPI Cards
 total_batches = len(filtered_df)
@@ -331,7 +345,7 @@ with tab3:
         op_col1, op_col2 = st.columns(2)
 
         with op_col1:
-            with st.form("stock_in_form", clear_on_submit=True):
+            with st.form("stock_in_form", clear_on_submit=True, enter_to_submit=False):
                 st.markdown("#### 📥 Log Daily Stock-In (New Arrival)")
                 in_item = st.text_input("Food Item Name", placeholder="e.g., Fresh Greek Yogurt")
                 c_in1, c_in2 = st.columns(2)
@@ -379,7 +393,7 @@ with tab3:
                         st.rerun()
 
         with op_col2:
-            with st.form("stock_out_form"):
+            with st.form("stock_out_form", enter_to_submit=False):
                 st.markdown("#### 📤 Log Daily Stock-Out (Sold / Cleared / Donated)")
                 batch_options = [
                     f"{row['batch_id']} — {row['food_item']} ({row['spoilage_risk']}, {row['actual_remaining_days']}d)"
